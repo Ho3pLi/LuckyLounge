@@ -7,10 +7,11 @@ from datetime import UTC, datetime, timedelta
 
 from config import Settings
 from lucky_lounge.database import Database
+from lucky_lounge.errors import UserInputError
 
 
 DAILY_COOLDOWN = timedelta(hours=24)
-COINFLIP_SIDES = {"testa": "heads", "croce": "tails", "heads": "heads", "tails": "tails"}
+COINFLIP_SIDES = {"heads": "heads", "tails": "tails"}
 
 
 @dataclass(frozen=True)
@@ -141,14 +142,14 @@ class EconomyService:
     def play_coinflip(self, discord_id: int, username: str, choice: str, wager: int) -> CoinflipResult:
         normalized_choice = COINFLIP_SIDES.get(choice.lower())
         if normalized_choice is None:
-            raise ValueError("Scegli `testa` oppure `croce`.")
+            raise UserInputError("error.invalid_side")
         if wager <= 0:
-            raise ValueError("La puntata deve essere maggiore di zero.")
+            raise UserInputError("error.invalid_wager")
 
         with self.database.connect() as connection:
             wallet = self._get_wallet_for_update(connection, discord_id, username)
             if wallet.balance < wager:
-                raise ValueError("Non hai abbastanza crediti per questa puntata.")
+                raise UserInputError("error.insufficient_credits")
 
             outcome = random.choice(("heads", "tails"))
             won = outcome == normalized_choice

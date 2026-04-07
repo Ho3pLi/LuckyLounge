@@ -9,7 +9,9 @@ from discord.ext import commands
 
 from config import load_settings
 from lucky_lounge.database import Database
+from lucky_lounge.i18n import LuckyLoungeTranslator, translate
 from lucky_lounge.services.economy import EconomyService
+from lucky_lounge.ui import error_embed
 
 
 logging.basicConfig(
@@ -35,6 +37,7 @@ class LuckyLoungeBot(commands.Bot):
 
     async def setup_hook(self) -> None:
         self.database.initialize()
+        await self.tree.set_translator(LuckyLoungeTranslator())
         await self.add_cog(EconomyCog(self))
         await self.add_cog(GamesCog(self))
         await self.tree.sync()
@@ -49,16 +52,20 @@ class LuckyLoungeBot(commands.Bot):
         interaction: discord.Interaction,
         error: app_commands.AppCommandError,
     ) -> None:
+        locale = interaction.locale
         if isinstance(error, app_commands.CommandOnCooldown):
-            message = f"Comando in cooldown. Riprova tra {error.retry_after:.1f} secondi."
+            message = translate(locale, "error.cooldown", retry_after=f"{error.retry_after:.1f}")
         else:
             logging.exception("Unhandled app command error", exc_info=error)
-            message = "Si e' verificato un errore durante l'esecuzione del comando."
+            message = translate(locale, "error.unexpected")
+
+        embed = error_embed(message, user=interaction.user)
+        embed.title = translate(locale, "embed.error_title")
 
         if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
+            await interaction.followup.send(embed=embed, ephemeral=True)
         else:
-            await interaction.response.send_message(message, ephemeral=True)
+            await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 async def main() -> None:

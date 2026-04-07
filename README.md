@@ -34,8 +34,8 @@ python3 bot.py
 
 - `/balance`
 - `/daily`
-- `/coinflip side:<testa|croce> wager:<puntata>`
-- `/helpme`
+- `/coinflip side:<heads|tails> wager:<amount>`
+- `/help`
 
 ## Notes
 
