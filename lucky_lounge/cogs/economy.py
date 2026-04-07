@@ -103,4 +103,9 @@ class EconomyCog(commands.Cog):
             value=translate(locale, "help.coinflip"),
             inline=False,
         )
+        embed.add_field(
+            name="/slots",
+            value=translate(locale, "help.slots"),
+            inline=False,
+        )
         await interaction.response.send_message(embed=embed, ephemeral=True)

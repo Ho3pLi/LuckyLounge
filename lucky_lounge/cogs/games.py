@@ -14,6 +14,13 @@ DISPLAY_SIDES = {
     "tails": "tails",
 }
 
+SLOT_SYMBOLS = {
+    "cherry": "🍒",
+    "grape": "🍇",
+    "bell": "🔔",
+    "seven": "7️⃣",
+}
+
 
 class GamesCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
@@ -102,5 +109,66 @@ class GamesCog(commands.Cog):
             name=translate(locale, "coinflip.current_balance"),
             value=f"`{translate(locale, 'common.credits', amount=result.wallet.balance)}`",
             inline=True,
+        )
+        await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="slots", description=locale_key("Spin the slot machine.", "cmd.slots.description"))
+    @app_commands.describe(wager=locale_key("Number of credits to wager", "cmd.slots.param.wager"))
+    @app_commands.checks.cooldown(1, 3.0)
+    async def slots(self, interaction: discord.Interaction, wager: int) -> None:
+        user = interaction.user
+        locale = interaction.locale
+        try:
+            result = self.bot.economy.play_slots(
+                user.id,
+                user.display_name,
+                wager,
+            )
+        except UserInputError as exc:
+            embed = error_embed(translate(locale, exc.key, **exc.kwargs), user=user)
+            embed.title = translate(locale, "embed.error_title")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        title = translate(locale, "slots.title_win") if result.won else translate(locale, "slots.title_loss")
+        rendered_symbols = " ".join(SLOT_SYMBOLS[symbol] for symbol in result.symbols)
+        embed = success_embed(
+            title,
+            translate(locale, "slots.description", symbols=rendered_symbols),
+            user=user,
+        )
+        embed.color = discord.Color.from_rgb(46, 204, 113) if result.won else discord.Color.from_rgb(192, 57, 43)
+        embed.add_field(name=translate(locale, "slots.reels"), value=rendered_symbols, inline=False)
+        embed.add_field(
+            name=translate(locale, "slots.wager"),
+            value=f"`{translate(locale, 'common.credits', amount=result.wager)}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "slots.multiplier"),
+            value=f"`x{result.multiplier:g}`",
+            inline=True,
+        )
+        if result.won:
+            embed.add_field(
+                name=translate(locale, "slots.payout"),
+                value=f"`{translate(locale, 'common.credits', amount=result.payout)}`",
+                inline=True,
+            )
+        else:
+            embed.add_field(
+                name=translate(locale, "slots.loss"),
+                value=f"`{translate(locale, 'common.credits', amount=result.wager)}`",
+                inline=True,
+            )
+        embed.add_field(
+            name=translate(locale, "slots.current_balance"),
+            value=f"`{translate(locale, 'common.credits', amount=result.wallet.balance)}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "slots.payout_table"),
+            value=translate(locale, "slots.payout_table_value"),
+            inline=False,
         )
         await interaction.response.send_message(embed=embed)

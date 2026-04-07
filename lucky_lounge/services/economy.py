@@ -12,6 +12,14 @@ from lucky_lounge.errors import UserInputError
 
 DAILY_COOLDOWN = timedelta(hours=24)
 COINFLIP_SIDES = {"heads": "heads", "tails": "tails"}
+SLOT_SYMBOLS = ("cherry", "grape", "bell", "seven")
+SLOT_WEIGHTS = (40, 30, 20, 10)
+SLOT_PAYOUTS = {
+    ("seven", "seven", "seven"): 10,
+    ("bell", "bell", "bell"): 5,
+    ("grape", "grape", "grape"): 4,
+    ("cherry", "cherry", "cherry"): 3,
+}
 
 
 @dataclass(frozen=True)
@@ -38,6 +46,16 @@ class CoinflipResult:
     outcome: str
     won: bool
     payout: int
+
+
+@dataclass(frozen=True)
+class SlotsResult:
+    wallet: Wallet
+    wager: int
+    symbols: tuple[str, str, str]
+    won: bool
+    payout: int
+    multiplier: float
 
 
 class EconomyService:
@@ -204,6 +222,81 @@ class EconomyService:
                 won=won,
                 payout=payout,
             )
+
+    def play_slots(self, discord_id: int, username: str, wager: int) -> SlotsResult:
+        if wager <= 0:
+            raise UserInputError("error.invalid_wager")
+
+        with self.database.connect() as connection:
+            wallet = self._get_wallet_for_update(connection, discord_id, username)
+            if wallet.balance < wager:
+                raise UserInputError("error.insufficient_credits")
+
+            symbols = tuple(random.choices(SLOT_SYMBOLS, weights=SLOT_WEIGHTS, k=3))
+            multiplier = self._slot_multiplier(symbols)
+            payout = int(wager * multiplier)
+            won = payout > 0
+            delta = payout - wager
+            new_balance = wallet.balance + delta
+
+            connection.execute(
+                """
+                UPDATE users
+                SET username = ?
+                WHERE id = ?
+                """,
+                (username, wallet.user_id),
+            )
+            connection.execute(
+                """
+                UPDATE wallets
+                SET balance = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ?
+                """,
+                (new_balance, wallet.user_id),
+            )
+            connection.execute(
+                """
+                INSERT INTO bets (user_id, game, wager, choice, outcome, payout)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (wallet.user_id, "slots", wager, "spin", ",".join(symbols), payout),
+            )
+            self._insert_transaction(
+                connection,
+                user_id=wallet.user_id,
+                entry_type="slots_win" if won else "slots_loss",
+                amount=delta,
+                balance_after=new_balance,
+                reason=f"slots:{','.join(symbols)}:{multiplier}",
+            )
+            connection.commit()
+
+            return SlotsResult(
+                wallet=Wallet(
+                    user_id=wallet.user_id,
+                    discord_id=wallet.discord_id,
+                    username=username,
+                    balance=new_balance,
+                    last_daily_claim_at=wallet.last_daily_claim_at,
+                ),
+                wager=wager,
+                symbols=symbols,
+                won=won,
+                payout=payout,
+                multiplier=multiplier,
+            )
+
+    def _slot_multiplier(self, symbols: tuple[str, str, str]) -> float:
+        if symbols in SLOT_PAYOUTS:
+            return float(SLOT_PAYOUTS[symbols])
+
+        first, second, third = symbols
+        if first == second or second == third or first == third:
+            return 1.5
+        if "seven" in symbols:
+            return 1.2
+        return 0.0
 
     def _create_user(self, connection: sqlite3.Connection, discord_id: int, username: str) -> int:
         cursor = connection.execute(
