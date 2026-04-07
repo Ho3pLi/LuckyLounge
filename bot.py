@@ -9,6 +9,7 @@ from discord.ext import commands
 
 from config import load_settings
 from lucky_lounge.database import Database
+from lucky_lounge.emoji import CardEmojiManager
 from lucky_lounge.i18n import LuckyLoungeTranslator, translate
 from lucky_lounge.services.economy import EconomyService
 from lucky_lounge.ui import error_embed
@@ -34,6 +35,7 @@ class LuckyLoungeBot(commands.Bot):
 
         self.database = Database(self.settings.database_path)
         self.economy = EconomyService(self.database, self.settings)
+        self.card_emojis = CardEmojiManager(self)
 
     async def setup_hook(self) -> None:
         self.database.initialize()

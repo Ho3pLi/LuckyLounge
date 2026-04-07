@@ -225,7 +225,7 @@ class GamesCog(commands.Cog):
                 await self._send_user_error(interaction, "error.blackjack_wager_required")
                 return
 
-            embed = self._build_blackjack_session_embed(locale, user, session)
+            embed = await self._build_blackjack_session_embed(interaction, locale, user, session)
             await interaction.response.send_message(
                 embed=embed,
                 view=BlackjackView(self, user.id, locale),
@@ -239,12 +239,12 @@ class GamesCog(commands.Cog):
             return
 
         if result is not None:
-            embed = self._build_blackjack_result_embed(locale, user, result)
+            embed = await self._build_blackjack_result_embed(interaction, locale, user, result)
             await interaction.response.send_message(embed=embed)
             return
 
         assert session is not None
-        embed = self._build_blackjack_session_embed(locale, user, session)
+        embed = await self._build_blackjack_session_embed(interaction, locale, user, session)
         await interaction.response.send_message(
             embed=embed,
             view=BlackjackView(self, user.id, locale),
@@ -262,12 +262,12 @@ class GamesCog(commands.Cog):
             return
 
         if result is not None:
-            embed = self._build_blackjack_result_embed(locale, user, result)
+            embed = await self._build_blackjack_result_embed(interaction, locale, user, result)
             await interaction.response.edit_message(embed=embed, view=None)
             return
 
         assert session is not None
-        embed = self._build_blackjack_session_embed(locale, user, session)
+        embed = await self._build_blackjack_session_embed(interaction, locale, user, session)
         await interaction.response.edit_message(
             embed=embed,
             view=BlackjackView(self, user.id, locale),
@@ -284,7 +284,7 @@ class GamesCog(commands.Cog):
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
-        embed = self._build_blackjack_result_embed(locale, user, result)
+        embed = await self._build_blackjack_result_embed(interaction, locale, user, result)
         await interaction.response.edit_message(embed=embed, view=None)
 
     async def _send_user_error(self, interaction: discord.Interaction, key: str, **kwargs: object) -> None:
@@ -293,13 +293,15 @@ class GamesCog(commands.Cog):
         embed.title = translate(locale, "embed.error_title")
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    def _build_blackjack_session_embed(
+    async def _build_blackjack_session_embed(
         self,
+        interaction: discord.Interaction,
         locale: discord.Locale | str | None,
         user: discord.abc.User,
         session: BlackjackSession,
     ) -> discord.Embed:
-        dealer_visible = f"{self._render_card(session.dealer_cards[0])} {translate(locale, 'blackjack.hidden_card')}"
+        dealer_first = await self._render_card(interaction, session.dealer_cards[0])
+        dealer_visible = f"{dealer_first} {translate(locale, 'blackjack.hidden_card')}"
         player_value = self.bot.economy.blackjack_hand_value(session.player_cards)
         embed = success_embed(
             translate(locale, "blackjack.title_active"),
@@ -309,7 +311,7 @@ class GamesCog(commands.Cog):
         embed.color = discord.Color.from_rgb(241, 196, 15)
         embed.add_field(
             name=translate(locale, "blackjack.player_hand"),
-            value=f"{self._render_cards(session.player_cards)}\n`{player_value}`",
+            value=f"{await self._render_cards(interaction, session.player_cards)}\n`{player_value}`",
             inline=True,
         )
         embed.add_field(
@@ -334,8 +336,9 @@ class GamesCog(commands.Cog):
         )
         return embed
 
-    def _build_blackjack_result_embed(
+    async def _build_blackjack_result_embed(
         self,
+        interaction: discord.Interaction,
         locale: discord.Locale | str | None,
         user: discord.abc.User,
         result: BlackjackResult,
@@ -365,12 +368,12 @@ class GamesCog(commands.Cog):
         embed.color = color
         embed.add_field(
             name=translate(locale, "blackjack.player_hand"),
-            value=f"{self._render_cards(result.player_cards)}\n`{result.player_total}`",
+            value=f"{await self._render_cards(interaction, result.player_cards)}\n`{result.player_total}`",
             inline=True,
         )
         embed.add_field(
             name=translate(locale, "blackjack.dealer_hand"),
-            value=f"{self._render_cards(result.dealer_cards)}\n`{result.dealer_total}`",
+            value=f"{await self._render_cards(interaction, result.dealer_cards)}\n`{result.dealer_total}`",
             inline=True,
         )
         embed.add_field(
@@ -397,10 +400,14 @@ class GamesCog(commands.Cog):
         )
         return embed
 
-    def _render_cards(self, cards: tuple[str, ...]) -> str:
-        return " ".join(self._render_card(card) for card in cards)
+    async def _render_cards(self, interaction: discord.Interaction, cards: tuple[str, ...]) -> str:
+        rendered = [await self._render_card(interaction, card) for card in cards]
+        return " ".join(rendered)
 
-    def _render_card(self, card: str) -> str:
+    async def _render_card(self, interaction: discord.Interaction, card: str) -> str:
+        emoji = await self.bot.card_emojis.get_card_emoji(interaction.guild, card)
+        if emoji is not None:
+            return emoji
         rank = card[:-1]
         suit = CARD_SUITS.get(card[-1], card[-1])
         return f"`{rank}{suit}`"
