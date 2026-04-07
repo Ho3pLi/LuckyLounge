@@ -21,7 +21,6 @@ def _load_env_file(env_path: Path) -> None:
 @dataclass(frozen=True)
 class Settings:
     discord_token: str
-    command_prefix: str
     database_path: Path
     starting_balance: int
     daily_reward: int
@@ -42,7 +41,6 @@ def load_settings() -> Settings:
 
     return Settings(
         discord_token=discord_token,
-        command_prefix=os.getenv("COMMAND_PREFIX", "!"),
         database_path=database_path,
         starting_balance=int(os.getenv("STARTING_BALANCE", "1000")),
         daily_reward=int(os.getenv("DAILY_REWARD", "250")),

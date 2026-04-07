@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from config import load_settings
@@ -22,10 +23,9 @@ class LuckyLoungeBot(commands.Bot):
         self.settings = load_settings()
 
         intents = discord.Intents.default()
-        intents.message_content = True
 
         super().__init__(
-            command_prefix=self.settings.command_prefix,
+            command_prefix=commands.when_mentioned,
             intents=intents,
             help_command=None,
         )
@@ -37,11 +37,28 @@ class LuckyLoungeBot(commands.Bot):
         self.database.initialize()
         await self.add_cog(EconomyCog(self))
         await self.add_cog(GamesCog(self))
+        await self.tree.sync()
 
     async def on_ready(self) -> None:
         if self.user is None:
             return
         logging.info("Connected as %s (%s)", self.user, self.user.id)
+
+    async def on_app_command_error(
+        self,
+        interaction: discord.Interaction,
+        error: app_commands.AppCommandError,
+    ) -> None:
+        if isinstance(error, app_commands.CommandOnCooldown):
+            message = f"Comando in cooldown. Riprova tra {error.retry_after:.1f} secondi."
+        else:
+            logging.exception("Unhandled app command error", exc_info=error)
+            message = "Si e' verificato un errore durante l'esecuzione del comando."
+
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
 
 
 async def main() -> None:
