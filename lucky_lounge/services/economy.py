@@ -58,6 +58,28 @@ class SlotsResult:
     multiplier: float
 
 
+@dataclass(frozen=True)
+class LeaderboardEntry:
+    rank: int
+    discord_id: int
+    username: str
+    balance: int
+
+
+@dataclass(frozen=True)
+class ProfileStats:
+    wallet: Wallet
+    leaderboard_rank: int
+    games_played: int
+    wins: int
+    losses: int
+    total_wagered: int
+    total_payout: int
+    net_profit: int
+    best_payout: int
+    favorite_game: str | None
+
+
 class EconomyService:
     def __init__(self, database: Database, settings: Settings) -> None:
         self.database = database
@@ -106,6 +128,85 @@ class EconomyService:
 
     def get_wallet(self, discord_id: int, username: str) -> Wallet:
         return self.ensure_wallet(discord_id, username)
+
+    def get_leaderboard(self, limit: int = 10) -> list[LeaderboardEntry]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT users.discord_id, users.username, wallets.balance
+                FROM users
+                JOIN wallets ON wallets.user_id = users.id
+                ORDER BY wallets.balance DESC, users.username COLLATE NOCASE ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+        return [
+            LeaderboardEntry(
+                rank=index,
+                discord_id=row["discord_id"],
+                username=row["username"],
+                balance=row["balance"],
+            )
+            for index, row in enumerate(rows, start=1)
+        ]
+
+    def get_profile(self, discord_id: int, username: str) -> ProfileStats:
+        wallet = self.ensure_wallet(discord_id, username)
+
+        with self.database.connect() as connection:
+            stats_row = connection.execute(
+                """
+                SELECT
+                    COUNT(*) AS games_played,
+                    COALESCE(SUM(CASE WHEN payout > 0 THEN 1 ELSE 0 END), 0) AS wins,
+                    COALESCE(SUM(CASE WHEN payout = 0 THEN 1 ELSE 0 END), 0) AS losses,
+                    COALESCE(SUM(wager), 0) AS total_wagered,
+                    COALESCE(SUM(payout), 0) AS total_payout,
+                    COALESCE(MAX(payout), 0) AS best_payout
+                FROM bets
+                WHERE user_id = ?
+                """,
+                (wallet.user_id,),
+            ).fetchone()
+
+            favorite_row = connection.execute(
+                """
+                SELECT game, COUNT(*) AS plays
+                FROM bets
+                WHERE user_id = ?
+                GROUP BY game
+                ORDER BY plays DESC, game ASC
+                LIMIT 1
+                """,
+                (wallet.user_id,),
+            ).fetchone()
+
+            rank_row = connection.execute(
+                """
+                SELECT COUNT(*) + 1 AS leaderboard_rank
+                FROM wallets
+                WHERE balance > ?
+                """,
+                (wallet.balance,),
+            ).fetchone()
+
+        total_wagered = int(stats_row["total_wagered"])
+        total_payout = int(stats_row["total_payout"])
+
+        return ProfileStats(
+            wallet=wallet,
+            leaderboard_rank=int(rank_row["leaderboard_rank"]),
+            games_played=int(stats_row["games_played"]),
+            wins=int(stats_row["wins"]),
+            losses=int(stats_row["losses"]),
+            total_wagered=total_wagered,
+            total_payout=total_payout,
+            net_profit=total_payout - total_wagered,
+            best_payout=int(stats_row["best_payout"]),
+            favorite_game=favorite_row["game"] if favorite_row else None,
+        )
 
     def claim_daily(self, discord_id: int, username: str) -> DailyClaimResult:
         with self.database.connect() as connection:

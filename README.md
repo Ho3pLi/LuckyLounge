@@ -10,6 +10,7 @@ Lucky Lounge is a Discord casino-style bot written in Python. It uses only ficti
 - Balance lookup
 - Coinflip betting game
 - Slot machine game
+- Leaderboard and player profile
 - Local SQLite persistence
 
 ## Setup
@@ -37,6 +38,8 @@ python3 bot.py
 - `/daily`
 - `/coinflip side:<heads|tails> wager:<amount>`
 - `/slots wager:<amount>`
+- `/leaderboard`
+- `/profile`
 - `/help`
 
 ## Notes
