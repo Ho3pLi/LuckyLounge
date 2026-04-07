@@ -20,6 +20,8 @@ SLOT_PAYOUTS = {
     ("grape", "grape", "grape"): 4,
     ("cherry", "cherry", "cherry"): 3,
 }
+CARD_RANKS = ("A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K")
+CARD_SUITS = ("S", "H", "D", "C")
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,27 @@ class ProfileStats:
     net_profit: int
     best_payout: int
     favorite_game: str | None
+
+
+@dataclass(frozen=True)
+class BlackjackSession:
+    wallet: Wallet
+    wager: int
+    player_cards: tuple[str, ...]
+    dealer_cards: tuple[str, ...]
+    deck: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BlackjackResult:
+    wallet: Wallet
+    wager: int
+    player_cards: tuple[str, ...]
+    dealer_cards: tuple[str, ...]
+    outcome: str
+    payout: int
+    player_total: int
+    dealer_total: int
 
 
 class EconomyService:
@@ -388,6 +411,240 @@ class EconomyService:
                 multiplier=multiplier,
             )
 
+    def get_blackjack_session(self, discord_id: int, username: str) -> BlackjackSession | None:
+        wallet = self.ensure_wallet(discord_id, username)
+        with self.database.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT wager, player_cards, dealer_cards, deck
+                FROM blackjack_sessions
+                WHERE user_id = ?
+                """,
+                (wallet.user_id,),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        return BlackjackSession(
+            wallet=wallet,
+            wager=int(row["wager"]),
+            player_cards=self._deserialize_cards(row["player_cards"]),
+            dealer_cards=self._deserialize_cards(row["dealer_cards"]),
+            deck=self._deserialize_cards(row["deck"]),
+        )
+
+    def start_blackjack(
+        self,
+        discord_id: int,
+        username: str,
+        wager: int,
+    ) -> tuple[BlackjackSession | None, BlackjackResult | None]:
+        if wager <= 0:
+            raise UserInputError("error.invalid_wager")
+
+        with self.database.connect() as connection:
+            wallet = self._get_wallet_for_update(connection, discord_id, username)
+            existing = connection.execute(
+                "SELECT 1 FROM blackjack_sessions WHERE user_id = ?",
+                (wallet.user_id,),
+            ).fetchone()
+            if existing is not None:
+                raise UserInputError("error.blackjack_session_exists")
+            if wallet.balance < wager:
+                raise UserInputError("error.insufficient_credits")
+
+            deck = self._build_shuffled_deck()
+            player_cards = (deck.pop(), deck.pop())
+            dealer_cards = (deck.pop(), deck.pop())
+            balance_after_stake = wallet.balance - wager
+
+            connection.execute(
+                "UPDATE users SET username = ? WHERE id = ?",
+                (username, wallet.user_id),
+            )
+            connection.execute(
+                """
+                UPDATE wallets
+                SET balance = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = ?
+                """,
+                (balance_after_stake, wallet.user_id),
+            )
+            self._insert_transaction(
+                connection,
+                user_id=wallet.user_id,
+                entry_type="blackjack_stake",
+                amount=-wager,
+                balance_after=balance_after_stake,
+                reason="blackjack:stake",
+            )
+
+            staked_wallet = Wallet(
+                user_id=wallet.user_id,
+                discord_id=wallet.discord_id,
+                username=username,
+                balance=balance_after_stake,
+                last_daily_claim_at=wallet.last_daily_claim_at,
+            )
+
+            player_total = self.blackjack_hand_value(player_cards)
+            dealer_total = self.blackjack_hand_value(dealer_cards)
+            player_blackjack = len(player_cards) == 2 and player_total == 21
+            dealer_blackjack = len(dealer_cards) == 2 and dealer_total == 21
+
+            if player_blackjack or dealer_blackjack:
+                if player_blackjack and dealer_blackjack:
+                    outcome = "push"
+                    payout = wager
+                elif player_blackjack:
+                    outcome = "blackjack"
+                    payout = int(wager * 2.5)
+                else:
+                    outcome = "dealer_blackjack"
+                    payout = 0
+
+                result = self._finalize_blackjack(
+                    connection,
+                    wallet=staked_wallet,
+                    wager=wager,
+                    player_cards=player_cards,
+                    dealer_cards=dealer_cards,
+                    outcome=outcome,
+                    payout=payout,
+                )
+                connection.commit()
+                return None, result
+
+            connection.execute(
+                """
+                INSERT INTO blackjack_sessions (user_id, wager, player_cards, dealer_cards, deck)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    wallet.user_id,
+                    wager,
+                    self._serialize_cards(player_cards),
+                    self._serialize_cards(dealer_cards),
+                    self._serialize_cards(deck),
+                ),
+            )
+            connection.commit()
+            return (
+                BlackjackSession(
+                    wallet=staked_wallet,
+                    wager=wager,
+                    player_cards=player_cards,
+                    dealer_cards=dealer_cards,
+                    deck=tuple(deck),
+                ),
+                None,
+            )
+
+    def hit_blackjack(
+        self,
+        discord_id: int,
+        username: str,
+    ) -> tuple[BlackjackSession | None, BlackjackResult | None]:
+        with self.database.connect() as connection:
+            session = self._get_blackjack_session_for_update(connection, discord_id, username)
+            deck = list(session.deck)
+            player_cards = tuple(list(session.player_cards) + [deck.pop()])
+            player_total = self.blackjack_hand_value(player_cards)
+
+            if player_total > 21:
+                result = self._finalize_blackjack(
+                    connection,
+                    wallet=session.wallet,
+                    wager=session.wager,
+                    player_cards=player_cards,
+                    dealer_cards=session.dealer_cards,
+                    outcome="bust",
+                    payout=0,
+                )
+                connection.commit()
+                return None, result
+
+            connection.execute(
+                """
+                UPDATE blackjack_sessions
+                SET player_cards = ?, deck = ?
+                WHERE user_id = ?
+                """,
+                (
+                    self._serialize_cards(player_cards),
+                    self._serialize_cards(deck),
+                    session.wallet.user_id,
+                ),
+            )
+            connection.commit()
+            return (
+                BlackjackSession(
+                    wallet=session.wallet,
+                    wager=session.wager,
+                    player_cards=player_cards,
+                    dealer_cards=session.dealer_cards,
+                    deck=tuple(deck),
+                ),
+                None,
+            )
+
+    def stand_blackjack(self, discord_id: int, username: str) -> BlackjackResult:
+        with self.database.connect() as connection:
+            session = self._get_blackjack_session_for_update(connection, discord_id, username)
+            dealer_cards = list(session.dealer_cards)
+            deck = list(session.deck)
+
+            while True:
+                dealer_total = self.blackjack_hand_value(tuple(dealer_cards))
+                if dealer_total >= 17:
+                    break
+                dealer_cards.append(deck.pop())
+
+            player_total = self.blackjack_hand_value(session.player_cards)
+            dealer_total = self.blackjack_hand_value(tuple(dealer_cards))
+
+            if dealer_total > 21 or player_total > dealer_total:
+                outcome = "win"
+                payout = session.wager * 2
+            elif dealer_total == player_total:
+                outcome = "push"
+                payout = session.wager
+            else:
+                outcome = "loss"
+                payout = 0
+
+            result = self._finalize_blackjack(
+                connection,
+                wallet=session.wallet,
+                wager=session.wager,
+                player_cards=session.player_cards,
+                dealer_cards=tuple(dealer_cards),
+                outcome=outcome,
+                payout=payout,
+            )
+            connection.commit()
+            return result
+
+    def blackjack_hand_value(self, cards: tuple[str, ...]) -> int:
+        total = 0
+        aces = 0
+        for card in cards:
+            rank = card[:-1]
+            if rank == "A":
+                total += 11
+                aces += 1
+            elif rank in {"J", "Q", "K"}:
+                total += 10
+            else:
+                total += int(rank)
+
+        while total > 21 and aces:
+            total -= 10
+            aces -= 1
+
+        return total
+
     def _slot_multiplier(self, symbols: tuple[str, str, str]) -> float:
         if symbols in SLOT_PAYOUTS:
             return float(SLOT_PAYOUTS[symbols])
@@ -398,6 +655,19 @@ class EconomyService:
         if "seven" in symbols:
             return 1.2
         return 0.0
+
+    def _build_shuffled_deck(self) -> list[str]:
+        deck = [f"{rank}{suit}" for suit in CARD_SUITS for rank in CARD_RANKS]
+        random.shuffle(deck)
+        return deck
+
+    def _serialize_cards(self, cards: list[str] | tuple[str, ...]) -> str:
+        return ",".join(cards)
+
+    def _deserialize_cards(self, serialized: str) -> tuple[str, ...]:
+        if not serialized:
+            return ()
+        return tuple(part for part in serialized.split(",") if part)
 
     def _create_user(self, connection: sqlite3.Connection, discord_id: int, username: str) -> int:
         cursor = connection.execute(
@@ -451,6 +721,106 @@ class EconomyService:
             ).fetchone()
 
         return self._wallet_from_row(wallet)
+
+    def _get_blackjack_session_for_update(
+        self,
+        connection: sqlite3.Connection,
+        discord_id: int,
+        username: str,
+    ) -> BlackjackSession:
+        wallet = self._get_wallet_for_update(connection, discord_id, username)
+        row = connection.execute(
+            """
+            SELECT wager, player_cards, dealer_cards, deck
+            FROM blackjack_sessions
+            WHERE user_id = ?
+            """,
+            (wallet.user_id,),
+        ).fetchone()
+        if row is None:
+            raise UserInputError("error.blackjack_no_session")
+
+        return BlackjackSession(
+            wallet=wallet,
+            wager=int(row["wager"]),
+            player_cards=self._deserialize_cards(row["player_cards"]),
+            dealer_cards=self._deserialize_cards(row["dealer_cards"]),
+            deck=self._deserialize_cards(row["deck"]),
+        )
+
+    def _finalize_blackjack(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        wallet: Wallet,
+        wager: int,
+        player_cards: tuple[str, ...],
+        dealer_cards: tuple[str, ...],
+        outcome: str,
+        payout: int,
+    ) -> BlackjackResult:
+        new_balance = wallet.balance + payout
+        connection.execute(
+            """
+            UPDATE wallets
+            SET balance = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+            """,
+            (new_balance, wallet.user_id),
+        )
+        connection.execute(
+            "DELETE FROM blackjack_sessions WHERE user_id = ?",
+            (wallet.user_id,),
+        )
+        if payout > 0:
+            self._insert_transaction(
+                connection,
+                user_id=wallet.user_id,
+                entry_type=f"blackjack_{outcome}",
+                amount=payout,
+                balance_after=new_balance,
+                reason=f"blackjack:{outcome}",
+            )
+        else:
+            self._insert_transaction(
+                connection,
+                user_id=wallet.user_id,
+                entry_type=f"blackjack_{outcome}",
+                amount=0,
+                balance_after=new_balance,
+                reason=f"blackjack:{outcome}",
+            )
+        connection.execute(
+            """
+            INSERT INTO bets (user_id, game, wager, choice, outcome, payout)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                wallet.user_id,
+                "blackjack",
+                wager,
+                self._serialize_cards(player_cards),
+                f"{outcome}:{self._serialize_cards(dealer_cards)}",
+                payout,
+            ),
+        )
+
+        return BlackjackResult(
+            wallet=Wallet(
+                user_id=wallet.user_id,
+                discord_id=wallet.discord_id,
+                username=wallet.username,
+                balance=new_balance,
+                last_daily_claim_at=wallet.last_daily_claim_at,
+            ),
+            wager=wager,
+            player_cards=player_cards,
+            dealer_cards=dealer_cards,
+            outcome=outcome,
+            payout=payout,
+            player_total=self.blackjack_hand_value(player_cards),
+            dealer_total=self.blackjack_hand_value(dealer_cards),
+        )
 
     def _insert_transaction(
         self,

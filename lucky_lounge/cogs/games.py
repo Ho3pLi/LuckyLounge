@@ -6,6 +6,7 @@ from discord.ext import commands
 
 from lucky_lounge.errors import UserInputError
 from lucky_lounge.i18n import locale_key, translate
+from lucky_lounge.services.economy import BlackjackResult, BlackjackSession
 from lucky_lounge.ui import error_embed, success_embed
 
 
@@ -20,6 +21,44 @@ SLOT_SYMBOLS = {
     "bell": "🔔",
     "seven": "7️⃣",
 }
+
+CARD_SUITS = {
+    "S": "♠",
+    "H": "♥",
+    "D": "♦",
+    "C": "♣",
+}
+
+
+class BlackjackView(discord.ui.View):
+    def __init__(self, cog: GamesCog, user_id: int, locale: discord.Locale | str | None) -> None:
+        super().__init__(timeout=300)
+        self.cog = cog
+        self.user_id = user_id
+        self.hit.label = translate(locale, "blackjack.hit")
+        self.stand.label = translate(locale, "blackjack.stand")
+
+    async def _reject_if_wrong_user(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.user_id:
+            return False
+
+        locale = interaction.locale
+        embed = error_embed(translate(locale, "error.blackjack_not_yours"), user=interaction.user)
+        embed.title = translate(locale, "embed.error_title")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return True
+
+    @discord.ui.button(style=discord.ButtonStyle.primary, custom_id="luckylounge:blackjack:hit")
+    async def hit(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self._reject_if_wrong_user(interaction):
+            return
+        await self.cog.handle_blackjack_hit(interaction)
+
+    @discord.ui.button(style=discord.ButtonStyle.secondary, custom_id="luckylounge:blackjack:stand")
+    async def stand(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        if await self._reject_if_wrong_user(interaction):
+            return
+        await self.cog.handle_blackjack_stand(interaction)
 
 
 class GamesCog(commands.Cog):
@@ -172,3 +211,204 @@ class GamesCog(commands.Cog):
             inline=False,
         )
         await interaction.response.send_message(embed=embed)
+
+    @app_commands.command(name="blackjack", description=locale_key("Play a game of blackjack.", "cmd.blackjack.description"))
+    @app_commands.describe(wager=locale_key("Number of credits to wager for a new hand", "cmd.blackjack.param.wager"))
+    @app_commands.checks.cooldown(1, 2.0)
+    async def blackjack(self, interaction: discord.Interaction, wager: int | None = None) -> None:
+        user = interaction.user
+        locale = interaction.locale
+
+        if wager is None:
+            session = self.bot.economy.get_blackjack_session(user.id, user.display_name)
+            if session is None:
+                await self._send_user_error(interaction, "error.blackjack_wager_required")
+                return
+
+            embed = self._build_blackjack_session_embed(locale, user, session)
+            await interaction.response.send_message(
+                embed=embed,
+                view=BlackjackView(self, user.id, locale),
+            )
+            return
+
+        try:
+            session, result = self.bot.economy.start_blackjack(user.id, user.display_name, wager)
+        except UserInputError as exc:
+            await self._send_user_error(interaction, exc.key, **exc.kwargs)
+            return
+
+        if result is not None:
+            embed = self._build_blackjack_result_embed(locale, user, result)
+            await interaction.response.send_message(embed=embed)
+            return
+
+        assert session is not None
+        embed = self._build_blackjack_session_embed(locale, user, session)
+        await interaction.response.send_message(
+            embed=embed,
+            view=BlackjackView(self, user.id, locale),
+        )
+
+    async def handle_blackjack_hit(self, interaction: discord.Interaction) -> None:
+        user = interaction.user
+        locale = interaction.locale
+        try:
+            session, result = self.bot.economy.hit_blackjack(user.id, user.display_name)
+        except UserInputError as exc:
+            embed = error_embed(translate(locale, exc.key, **exc.kwargs), user=user)
+            embed.title = translate(locale, "embed.error_title")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        if result is not None:
+            embed = self._build_blackjack_result_embed(locale, user, result)
+            await interaction.response.edit_message(embed=embed, view=None)
+            return
+
+        assert session is not None
+        embed = self._build_blackjack_session_embed(locale, user, session)
+        await interaction.response.edit_message(
+            embed=embed,
+            view=BlackjackView(self, user.id, locale),
+        )
+
+    async def handle_blackjack_stand(self, interaction: discord.Interaction) -> None:
+        user = interaction.user
+        locale = interaction.locale
+        try:
+            result = self.bot.economy.stand_blackjack(user.id, user.display_name)
+        except UserInputError as exc:
+            embed = error_embed(translate(locale, exc.key, **exc.kwargs), user=user)
+            embed.title = translate(locale, "embed.error_title")
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        embed = self._build_blackjack_result_embed(locale, user, result)
+        await interaction.response.edit_message(embed=embed, view=None)
+
+    async def _send_user_error(self, interaction: discord.Interaction, key: str, **kwargs: object) -> None:
+        locale = interaction.locale
+        embed = error_embed(translate(locale, key, **kwargs), user=interaction.user)
+        embed.title = translate(locale, "embed.error_title")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    def _build_blackjack_session_embed(
+        self,
+        locale: discord.Locale | str | None,
+        user: discord.abc.User,
+        session: BlackjackSession,
+    ) -> discord.Embed:
+        dealer_visible = f"{self._render_card(session.dealer_cards[0])} {translate(locale, 'blackjack.hidden_card')}"
+        player_value = self.bot.economy.blackjack_hand_value(session.player_cards)
+        embed = success_embed(
+            translate(locale, "blackjack.title_active"),
+            translate(locale, "blackjack.description_active"),
+            user=user,
+        )
+        embed.color = discord.Color.from_rgb(241, 196, 15)
+        embed.add_field(
+            name=translate(locale, "blackjack.player_hand"),
+            value=f"{self._render_cards(session.player_cards)}\n`{player_value}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "blackjack.dealer_hand"),
+            value=f"{dealer_visible}\n`{self._card_value_label(session.dealer_cards[0])}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "blackjack.wager"),
+            value=f"`{translate(locale, 'common.credits', amount=session.wager)}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "blackjack.current_balance"),
+            value=f"`{translate(locale, 'common.credits', amount=session.wallet.balance)}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "blackjack.actions"),
+            value=translate(locale, "blackjack.actions_value"),
+            inline=False,
+        )
+        return embed
+
+    def _build_blackjack_result_embed(
+        self,
+        locale: discord.Locale | str | None,
+        user: discord.abc.User,
+        result: BlackjackResult,
+    ) -> discord.Embed:
+        if result.outcome == "blackjack":
+            title_key = "blackjack.title_blackjack"
+            desc_key = "blackjack.description_blackjack"
+            color = discord.Color.from_rgb(46, 204, 113)
+        elif result.outcome in {"win"}:
+            title_key = "blackjack.title_win"
+            desc_key = "blackjack.description_win"
+            color = discord.Color.from_rgb(46, 204, 113)
+        elif result.outcome == "push":
+            title_key = "blackjack.title_push"
+            desc_key = "blackjack.description_push"
+            color = discord.Color.from_rgb(52, 152, 219)
+        else:
+            title_key = "blackjack.title_loss"
+            desc_key = "blackjack.description_loss"
+            color = discord.Color.from_rgb(231, 76, 60)
+
+        embed = success_embed(
+            translate(locale, title_key),
+            translate(locale, desc_key),
+            user=user,
+        )
+        embed.color = color
+        embed.add_field(
+            name=translate(locale, "blackjack.player_hand"),
+            value=f"{self._render_cards(result.player_cards)}\n`{result.player_total}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "blackjack.dealer_hand"),
+            value=f"{self._render_cards(result.dealer_cards)}\n`{result.dealer_total}`",
+            inline=True,
+        )
+        embed.add_field(
+            name=translate(locale, "blackjack.wager"),
+            value=f"`{translate(locale, 'common.credits', amount=result.wager)}`",
+            inline=True,
+        )
+        if result.payout > 0:
+            embed.add_field(
+                name=translate(locale, "blackjack.payout"),
+                value=f"`{translate(locale, 'common.credits', amount=result.payout)}`",
+                inline=True,
+            )
+        else:
+            embed.add_field(
+                name=translate(locale, "blackjack.loss"),
+                value=f"`{translate(locale, 'common.credits', amount=result.wager)}`",
+                inline=True,
+            )
+        embed.add_field(
+            name=translate(locale, "blackjack.current_balance"),
+            value=f"`{translate(locale, 'common.credits', amount=result.wallet.balance)}`",
+            inline=True,
+        )
+        return embed
+
+    def _render_cards(self, cards: tuple[str, ...]) -> str:
+        return " ".join(self._render_card(card) for card in cards)
+
+    def _render_card(self, card: str) -> str:
+        rank = card[:-1]
+        suit = CARD_SUITS.get(card[-1], card[-1])
+        return f"`{rank}{suit}`"
+
+    def _card_value_label(self, card: str) -> str:
+        rank = card[:-1]
+        if rank == "A":
+            return "11/1"
+        if rank in {"J", "Q", "K"}:
+            return "10"
+        return rank

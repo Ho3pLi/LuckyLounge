@@ -57,5 +57,15 @@ class Database:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS blackjack_sessions (
+                    user_id INTEGER PRIMARY KEY,
+                    wager INTEGER NOT NULL,
+                    player_cards TEXT NOT NULL,
+                    dealer_cards TEXT NOT NULL,
+                    deck TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+                );
                 """
             )

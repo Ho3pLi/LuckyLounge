@@ -203,6 +203,11 @@ class EconomyCog(commands.Cog):
             inline=False,
         )
         embed.add_field(
+            name="/blackjack",
+            value=translate(locale, "help.blackjack"),
+            inline=False,
+        )
+        embed.add_field(
             name="/slots",
             value=translate(locale, "help.slots"),
             inline=False,
