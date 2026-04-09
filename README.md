@@ -1,4 +1,4 @@
-# Lucky Lounge — Discord Casino Bot
+# Lucky Lounge
 
 **Italian**
 
